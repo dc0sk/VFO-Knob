@@ -1,0 +1,4 @@
+## The QMX's serial port, over the ESP32-S3's USB host. Only the qmx firmware
+## builds this component.
+dependencies:
+  espressif/usb_host_cdc_acm: "^2.0.0"

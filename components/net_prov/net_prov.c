@@ -190,6 +190,19 @@
 #define DEFAULT_PORT 9205            /* the K4's remote server, in the clear */
 #define DEFAULT_USER ""
 #define DEFAULT_PASS ""
+#elif VFO_RADIO_QMX
+/* The radio is on the cable: no address, no port, no password. Keys of its own
+ * all the same, so it never writes another firmware's. */
+#define KEY_HOST     "qxhost"
+#define KEY_RLIST    "qxlist"
+#define KEY_RSEL     "qxsel"
+#define KEY_PORT     "qxport"
+#define KEY_USER     "qxuser"
+#define KEY_PASS     "qxpass"
+#define DEFAULT_HOST ""
+#define DEFAULT_PORT 0
+#define DEFAULT_USER ""
+#define DEFAULT_PASS ""
 #elif VFO_RADIO_UBERSDR
 #define KEY_HOST     "ubhost"
 #define KEY_RLIST    "ublist"     /* the receivers, one in use: see below */

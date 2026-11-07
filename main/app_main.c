@@ -194,6 +194,8 @@ static void firmware_line(char *out, size_t cap)
     const char *name = "FlexRadio";
 #elif VFO_RADIO_K4
     const char *name = "Elecraft K4";
+#elif VFO_RADIO_QMX
+    const char *name = "QMX";
 #elif VFO_RADIO_UBERSDR
     const char *name = "UberSDR";
 #elif VFO_RADIO_KIWI
@@ -2965,6 +2967,11 @@ static const char *pick_transport(const vfo_cfg_t *cfg, char *ip, size_t iplen,
      * client says NO TOKEN until Open Waters has one. */
     strlcpy(ip, "AIS", iplen);
     ESP_LOGI(TAG, "--- transport: WiFi (AIS) ---");
+#elif VFO_RADIO_QMX
+    /* The radio is on the USB-C cable, which the client opens itself: nothing
+     * to resolve, and WiFi stays up for the page, the log and the updates. */
+    strlcpy(ip, "QMX", iplen);
+    ESP_LOGI(TAG, "--- transport: USB cable (QMX) ---");
 #elif VFO_RADIO_CLOCK
     /* Nothing to connect to: the time is SNTP's (wallclock_start). */
     strlcpy(ip, "CLOCK", iplen);

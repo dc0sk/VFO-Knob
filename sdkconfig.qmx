@@ -1,0 +1,27 @@
+# The qmx firmware: a QRP Labs QMX on the knob's USB-C port, the knob its USB
+# host (VFO_RADIO=qmx).
+#
+# WiFi stays up, for the configuration page, the log and the updates: the
+# serial console is gone while the USB host has the port, and the log is on WiFi
+# (nc <knob> 3333). Without the USB networking of sdkconfig.usbnet: the USB port
+# is the host here, and TinyUSB is not built.
+
+# The QMX is a composite device (USB audio and up to three serial ports); its
+# configuration descriptor is 268 bytes, and the host reads it in one control
+# transfer: the default 256 fails enumeration ("Configuration descriptor larger
+# than control transfer max length").
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
+
+# The web page's sessions and the log's beside the radio's port.
+CONFIG_LWIP_MAX_SOCKETS=16
+
+# AES in software, as every other firmware: the engine's DMA takes its bounce
+# buffers from internal RAM.
+CONFIG_MBEDTLS_HARDWARE_AES=n
+
+# Internal RAM, kept for what only it can serve, as the k4 and multiflex
+# firmwares have it.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
+CONFIG_NVS_ALLOCATE_CACHE_IN_SPIRAM=y
