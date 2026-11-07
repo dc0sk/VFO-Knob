@@ -128,6 +128,17 @@ target_link_libraries(test_k4_parse PRIVATE k4_parse)
 target_compile_options(test_k4_parse PRIVATE -Wall -Wextra)
 add_test(NAME test_k4_parse COMMAND test_k4_parse)
 
+# The QRP Labs QMX's CAT (components/qmx_client/qmx_parse.c): pure C, taken here
+# as the knob takes it -- replies off a USB serial port, in pieces of any size.
+set(QMX ${CMAKE_CURRENT_SOURCE_DIR}/../../components/qmx_client)
+add_library(qmx_parse STATIC ${QMX}/qmx_parse.c)
+target_include_directories(qmx_parse PUBLIC ${QMX})
+target_compile_options(qmx_parse PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_executable(test_qmx_parse src/test_qmx_parse.c)
+target_link_libraries(test_qmx_parse PRIVATE qmx_parse)
+target_compile_options(test_qmx_parse PRIVATE -Wall -Wextra)
+add_test(NAME test_qmx_parse COMMAND test_qmx_parse)
+
 # The settings' copies on the SD card and the merge of NVS into them
 # (components/kvstore's kv_tlv.c and kv_merge.c): pure C, taken here as the
 # knob takes it -- a copy is read off a card that may have lost power mid-write.
