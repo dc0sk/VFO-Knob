@@ -23,6 +23,10 @@
  *                                     the cable back before the ladder's reboot:
  *                                     the reboot, then the radio's own timeout
  *   qmxhost hold       <port> <log>   a long over: kept, and never timed out
+ *   qmxhost strayq     <port> <log>   (--late-tx 0.9 --stray-q) a ? to something that
+ *                                     was not the key, and a radio that keys late
+ *   qmxhost foreign    <port> <log>   (--keyed-at 3) the radio's own key: shown, not
+ *                                     unkeyed unasked, not keyed onto, unkeyed on request
  *   qmxhost change     <port> <log>   (--change-after 4) retuned from the front panel
  *   qmxhost silent     <port> <log>   (--mute) a radio that stops answering
  *
@@ -158,6 +162,7 @@ static void scenario_refuse(void)
     check(wait_ptt(PTT_IDLE, 3000), "the key is no key: state %d", s.ptt_state);
     check(!strcmp(st()->tx_why, "REFUSED"), "the face says why: '%s'", s.tx_why);
     check(!mock_has("would TRANSMIT"), "nothing was transmitted");
+    check(!fh_logged("*** TX ***"), "...and the knob never entered transmit");
     check(!st()->tx, "no transmit");
 }
 
@@ -188,9 +193,8 @@ static void scenario_late(void)
     check(wait_mock("take effect late", 2000), "the radio was asked, and will do it late");
     check(wait_mock("would TRANSMIT", 6000), "the radio did take the key, late");
     check(wait_mock("back on receive", 8000), "...and was put back on receive");
-    check(fh_logged("the radio took a key we had given up on") || mock_has("back on receive (RX)") ||
-          mock_has("CAT TIMEOUT"), "...by the knob, or at the worst by the radio's own timeout");
-    check(!mock_has("CAT TIMEOUT"), "...and by the knob: the radio's own timeout was not needed");
+    check(fh_logged("the radio took a key we had given up on"), "...by the knob, which knew the key was its own");
+    check(!mock_has("CAT TIMEOUT"), "...and not by the radio's own timeout, which was not needed");
 }
 
 static void scenario_nobackstop(void)
@@ -215,8 +219,8 @@ static void scenario_unplug(void)
     check(wait_ptt(PTT_ON, 3000), "keyed: state %d", s.ptt_state);
     check(wait_mock("the cable is pulled", 3000), "the cable is pulled, a second in");
     check(wait_log("the radio was unplugged", 3000), "the knob sees the radio gone");
-    check(wait_mock("CAT TIMEOUT", 6000), "the radio's own timeout ends the over, with nothing of ours running");
-    check(!st()->tx || st()->link != RADIO_LINK_READY, "the knob no longer calls the link ready: %d", (int)s.link);
+    check(wait_mock("CAT TIMEOUT", 6000), "the mock's model of the radio's own timeout ends the over, with nothing of ours running");
+    check(fh_logged("session ended: the radio was unplugged"), "the session was ended, not left half open");
     check(wait_log("PTT ladder rung 4", 4000) && fh_restarts() >= 1, "the ladder's last rung came (a reboot), as with any lost link");
 }
 
@@ -248,6 +252,45 @@ static void scenario_hold(void)
     check(!mock_has("CAT TIMEOUT"), "the radio's CAT timeout never fired: the knob kept it fed");
     radio_ptt_unkey();
     check(wait_ptt(PTT_IDLE, 3000), "unkeyed: state %d", s.ptt_state);
+}
+
+/* A radio slow to key, and a ? to something that was not the key: the knob took
+ * that ? for the key's refusal, went to idle and sent no RX;, and the radio then
+ * keyed with the knob showing it as someone else's -- its own polling feeding the
+ * radio's timeout. Now the ? is answered with RX;, and a transmit that follows a
+ * key of ours not confirmed is the knob's to end. */
+static void scenario_strayq(void)
+{
+    ready_up();
+    radio_ptt_key();
+    check(wait_mock("stray ? answered", 2500), "the radio answered a ? while the key was pending");
+    check(wait_mock("would TRANSMIT", 4000), "the radio took the key after all, late");
+    check(wait_mock("back on receive (RX)", 5000), "...and the knob put it back on receive");
+    check(fh_logged("the radio took a key we had given up on"), "...knowing the key was its own");
+    check(!mock_has("CAT TIMEOUT"), "...not the radio's own timeout");
+    ms(500);
+    check(st()->ptt_state == PTT_IDLE && !st()->tx, "idle, and receiving: state %d tx %d", s.ptt_state, (int)s.tx);
+}
+
+/* A transmission that is not the knob's: the radio's own key. It is shown, and
+ * never unkeyed unasked; a key onto it is not sent; and an unkey the operator
+ * asks for ends it. */
+static void scenario_foreign(void)
+{
+    ready_up();
+    check(wait_mock("would TRANSMIT (front panel key)", 6000), "the radio keys itself, from its front panel");
+    for (int t = 0; t < 2000 && !st()->tx; t += 50) ms(50);
+    check(st()->tx, "the knob shows it");
+    ms(2500);
+    check(!mock_has("back on receive"), "...and does not end it unasked");
+    radio_ptt_key();
+    ms(800);
+    check(fh_logged("the radio is transmitting already: not keyed"), "a key onto it is not sent");
+    check(st()->ptt_state == PTT_IDLE, "...and the knob stays idle: state %d", s.ptt_state);
+    radio_ptt_unkey();
+    check(wait_mock("back on receive (RX)", 2500), "an unkey the operator asks for ends it");
+    ms(500);
+    check(!st()->tx, "...and the knob shows receive");
 }
 
 static void scenario_change(void)
@@ -289,6 +332,8 @@ int main(int argc, char **argv)
     else if (!strcmp(sc, "unplug"))     scenario_unplug();
     else if (!strcmp(sc, "replug"))     scenario_replug();
     else if (!strcmp(sc, "hold"))       scenario_hold();
+    else if (!strcmp(sc, "strayq"))     scenario_strayq();
+    else if (!strcmp(sc, "foreign"))    scenario_foreign();
     else if (!strcmp(sc, "change"))     scenario_change();
     else if (!strcmp(sc, "silent"))     scenario_silent();
     else { fprintf(stderr, "no scenario %s\n", sc); return 2; }

@@ -9,8 +9,12 @@ CASES=[
  ("S2 stop asking the radio while on air", "    if (t - C.t_if >= IF_MS) {\n        C.t_if = t;\n        cat(\"IF;\");\n    }\n    if (!on_air", "    if (!on_air && t - C.t_if >= IF_MS) {\n        C.t_if = t;\n        cat(\"IF;\");\n    }\n    if (!on_air", "hold"),
  ("S3 no unkey of a late key", "            cat(\"RX;TQ;\");\n            C.tq_sent++;\n        }\n    } else if (S.ptt.state == PTT_ON", "            C.tq_sent++;\n        }\n    } else if (S.ptt.state == PTT_ON", "late"),
  ("S4 a refused key waits for the deadline", "        if (S.ptt.state == PTT_REQ_ON && C.tx_asked) {", "        if (0 && S.ptt.state == PTT_REQ_ON && C.tx_asked) {", "refuse"),
+ ("S5 a transmit after a key not confirmed is left alone", "        } else if (C.t_txsent && !C.key_confirmed && t - C.t_txsent < LATE_KEY_MS) {", "        } else if (0 && C.t_txsent && !C.key_confirmed && t - C.t_txsent < LATE_KEY_MS) {", "strayq"),
+ ("S6 no unkey of a shown transmission on request", "        if (S.ptt.state == PTT_IDLE && S.tx && C.open) {", "        if (0 && S.ptt.state == PTT_IDLE && S.tx && C.open) {", "foreign"),
+ ("S7 a key sent onto a radio already transmitting", "        if (S.ptt.state == PTT_IDLE && S.tx) {\n            /* A key onto", "        if (0 && S.ptt.state == PTT_IDLE && S.tx) {\n            /* A key onto", "foreign"),
 ]
-only=sys.argv[1:] 
+# a case whose pattern is not in the file must stop the run, not be skipped
+assert len(set(c[0] for c in CASES)) == len(CASES)
 bad=0
 for name,a,b,scen in CASES:
     orig=open(F).read()
@@ -27,7 +31,7 @@ for name,a,b,scen in CASES:
             open(F,'w').write(o2)
         subprocess.run(["make","-s","qmxhost"],cwd="tools/qmxhost",check=True,capture_output=True)
         port=str(29800+CASES.index((name,a,b,scen)))
-        opts={"nobackstop":["--no-backstop"],"hold":[],"late":["--late-tx","2.5"],"refuse":["--refuse-tx"]}[scen]
+        opts={"nobackstop":["--no-backstop"],"hold":[],"late":["--late-tx","2.5"],"refuse":["--refuse-tx"],"strayq":["--late-tx","0.9","--stray-q"],"foreign":["--keyed-at","3"]}[scen]
         mock=subprocess.Popen(["python3","tools/mock_qmx.py","--port",port]+opts,stdout=open(os.path.expanduser("~/esp/qmxlogs/sab.mock.log"),"w"),stderr=subprocess.STDOUT)
         import time; time.sleep(0.8)
         r=subprocess.run(["./qmxhost",scen,port,os.path.expanduser("~/esp/qmxlogs/sab.mock.log")],cwd="tools/qmxhost",capture_output=True,text=True,env={**os.environ,"ASAN_OPTIONS":"detect_leaks=0"},timeout=90)

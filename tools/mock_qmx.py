@@ -26,6 +26,10 @@ Faults, for the paths a real radio does not take every day:
                         cable pulled -- and the radio's own timeout ends the over
     --replug-after S    ...and the cable is back S seconds after it was pulled
                         (without: never, and a port opened meanwhile is closed)
+    --stray-q           the first IF; asked while a key is pending (or the radio keyed)
+                        is answered `?;` -- as a radio does to a command it does not
+                        take, which the knob must not mistake for its key's refusal
+    --keyed-at S        S seconds in, the radio keys itself: its own key, not ours
     --fragment          every reply is delivered a byte at a time
 
 What this is NOT: a QMX. Its S-meter reply format is a guess (the manual gives no
@@ -101,6 +105,10 @@ def answer(cmd, sock):
         s("OMQC;")
     elif cmd == "VN":
         s("VN1_04_004QMX;")
+    elif cmd == "IF" and ARGS.stray_q and not r.get("stray_done") and (r["tx_at"] is not None or r["tx"]):
+        r["stray_done"] = True
+        log("stray ? answered to IF while a key is pending")
+        s("?;")
     elif cmd == "IF":
         r["muted"] = r["muted"] or ARGS.mute and r.get("ifs", 0) >= 2
         r["ifs"] = r.get("ifs", 0) + 1
@@ -182,6 +190,9 @@ def watcher():
             if r["tx_at"] is not None and now >= r["tx_at"]:
                 r["tx_at"] = None
                 set_tx(1, "voice, late")
+            if ARGS.keyed_at and not r.get("keyed_self") and now - t0 >= ARGS.keyed_at:
+                r["keyed_self"] = True
+                set_tx(1, "front panel key")
             if ARGS.change_after and not changed and now - t0 >= ARGS.change_after:
                 changed = True
                 r["f"], r["mode"] = 7100000, "1"
@@ -224,6 +235,8 @@ def main():
     ap.add_argument("--mute", action="store_true")
     ap.add_argument("--unplug-after-key", type=float, default=0)
     ap.add_argument("--replug-after", type=float, default=0)
+    ap.add_argument("--stray-q", action="store_true")
+    ap.add_argument("--keyed-at", type=float, default=0)
     ap.add_argument("--fragment", action="store_true")
     ARGS = ap.parse_args()
     ls = socket.socket()

@@ -51,7 +51,8 @@ static const char *TAG = "qmx";
 #define SILENT_MS      4000          /* nothing parsed for so long: the radio is not there */
 #define PONG_FRESH_MS  3000
 #define UNKEY_SETTLE_MS 150          /* the radio's answers in flight when RX; went out */
-#define LATE_KEY_MS    3000          /* after our own RX;, a key of the radio's is still ours */
+#define LATE_KEY_MS    8000          /* after our own TX;, an unconfirmed key of the radio's is still ours */
+#define QBQC_MS        2000          /* the radio's CAT timeout, read again: someone may have turned it off */
 #define QC_S           2             /* the radio's CAT timeout, seconds: > TQ_MS several times over */
 #define F_MIN          1000000LL     /* the radio refuses (?) what is out of its bands, and the dial returns */
 #define F_MAX          54000000LL
@@ -95,6 +96,9 @@ static struct {
     uint32_t     t_session, t_pong, t_retry, t_if, t_sm, t_meters, t_tq;
     uint32_t     backoff_ms;
     uint32_t     t_unkey;            /* when the last RX; went out */
+    uint32_t     t_txsent;           /* when the last TX; went out */
+    uint32_t     t_qbqc;
+    bool         echo_seen;          /* the port echoes what it is sent: no reply can be believed */
     bool         key_confirmed;      /* the radio said it was keyed, for the key now or last out */
     uint32_t     tq_sent, tq_recv, tq_mark;
     bool         tx_asked;           /* a TX; sent and not yet answered either way */
@@ -223,13 +227,19 @@ static void tx_report(bool tx, uint32_t t, bool tq_reply)
             C.key_confirmed = true;
             ptt_fsm_event(&S.ptt, PTT_EV_CONFIRM_TRUE, t, 0, &o);
             qmx_ptt_dispatch(&o);
-        } else if (C.t_unkey && !C.key_confirmed && t - C.t_unkey < LATE_KEY_MS) {
-            /* Our own key, taken after we had given up on it: it is ours to end. */
+        } else if (C.t_txsent && !C.key_confirmed && t - C.t_txsent < LATE_KEY_MS) {
+            /* Our own key, taken after we had given up on it -- by the deadline, or
+             * by a ? that was taken for its refusal -- is ours to end. The window
+             * runs from our TX;, not from our RX;, which may never have gone. */
             ESP_LOGW(TAG, "the radio took a key we had given up on: unkeying");
             cat("RX;TQ;");
             C.tq_sent++;
         }
     } else if (S.ptt.state == PTT_ON || S.ptt.state == PTT_RELEASING) {
+        /* Every way out of a key says RX; -- the radio's own timeout, or its
+         * hardware, may have ended this over, and a radio that takes the key
+         * again must find us already having asked for receive. */
+        if (S.ptt.state == PTT_ON) { cat("RX;TQ;"); C.tq_sent++; }
         ptt_fsm_event(&S.ptt, PTT_EV_CONFIRM_FALSE, t, 0, &o);
         qmx_ptt_dispatch(&o);
     }
@@ -256,7 +266,7 @@ static void check_timeout(void)
     if (r->have_qb) C.qb_on = r->qb_on;
     if (r->have_qc) C.qc_ok = r->qc_s == QC_S;
     if (!r->have_qb && !r->have_qc) return;
-    const bool ok = C.qb_on && C.qc_ok;
+    const bool ok = C.qb_on && C.qc_ok && !C.echo_seen;
     if (ok && !C.timeout_ok) ESP_LOGI(TAG, "the radio's CAT timeout is on, %d s: keying allowed", QC_S);
     if (!ok && C.timeout_ok) ESP_LOGW(TAG, "the radio's CAT timeout is no longer confirmed: keying not allowed");
     C.timeout_ok = ok;
@@ -272,12 +282,17 @@ static void on_cmd(const char *cmd, uint32_t t)
         r->have_qb = r->have_qc = r->have_sr = r->have_id = r->have_om = r->have_vn = false;
     const bool cmd_is_tq = cmd[0] == 'T' && cmd[1] == 'Q';
     if (!qmx_apply(r, cmd)) {
+        /* AI0 has no reply: seeing it come back means the port echoes, and then
+         * the QB and QC the knob just wrote would read back as set. */
+        if (!strcmp(cmd, "AI0") || !strcmp(cmd, "TX") || !strcmp(cmd, "RX")) {
+            if (!C.echo_seen) ESP_LOGE(TAG, "the radio's port echoes what it is sent: keying is not allowed");
+            C.echo_seen = true;
+            C.timeout_ok = false;
+        }
         S.unknown_cmds++;
         log_unknown(cmd);
         return;
     }
-    C.t_pong = t;                                    /* a reply the radio could only make by being there */
-    C.got_any = true;
     if (r->errors > errors) {
         /* "?": the radio did not take something -- a frequency out of its
          * bands, or a key. Replies come in order but do not say which command
@@ -293,11 +308,18 @@ static void on_cmd(const char *cmd, uint32_t t)
             ptt_fsm_event(&S.ptt, PTT_EV_CONFIRM_FALSE, t, 0, &o);
             qmx_ptt_dispatch(&o);
             C.tx_asked = false;
+            /* The ? may not have been the key's at all (it could be a mode or a
+             * RIT sent after it) and a radio slow to key keys anyway: ask for
+             * receive, and a transmit seen later is unkeyed (tx_report). */
+            cat("RX;TQ;");
+            C.tq_sent++;
         } else if (S.ptt.state == PTT_IDLE) {
-            cat("IF;");          /* the frequency it did not take: back to the radio's own */
+            C.t_if = t - IF_MS + 100;   /* the frequency it did not take: the radio's own, soon */
         }
         return;
     }
+    C.t_pong = t;               /* a reply the radio could only make by being there: a ? is not one */
+    C.got_any = true;
     if (r->have_vn) ESP_LOGI(TAG, "QMX firmware %s", r->version);
     if (r->have_ss && r->ss != 2)
         ESP_LOGW(TAG, "the radio's SSB source is %u, not the microphone (2): a voice over would carry no voice", r->ss);
@@ -316,6 +338,7 @@ static void on_cmd(const char *cmd, uint32_t t)
 static void on_cmd_cb(void *ctx, const char *cmd)
 {
     (void)ctx;
+    if (!C.open) return;           /* a write in the last reply ended the session: the rest is stale */
     on_cmd(cmd, now_ms());
 }
 
@@ -337,6 +360,7 @@ static void qmx_ptt_dispatch(const ptt_out_t *o)
         taskEXIT_CRITICAL(&S_LOCK);
         C.key_confirmed = false;
         C.tx_asked = true;
+        C.t_txsent = now_ms();
         cat("TX;TQ;");
         C.tq_sent++;
         C.t_tq = now_ms();
@@ -389,18 +413,34 @@ static void ptt_step(uint32_t t)
     const uint32_t permit = ptt_permit_now(t);
     if (S.pending_toggle) {
         S.pending_toggle = 0;
-        S.pending_key = (S.ptt.state == PTT_IDLE);
+        S.pending_key = (S.ptt.state == PTT_IDLE && !S.tx);
         S.pending_unkey = !S.pending_key;
     }
     if (S.pending_key) {
         S.pending_key = 0;
-        ptt_fsm_event(&S.ptt, PTT_EV_TAP_KEY, t, permit, &o);
-        qmx_ptt_dispatch(&o);
+        if (S.ptt.state == PTT_IDLE && S.tx) {
+            /* A key onto a radio that is transmitting already could never be
+             * confirmed, and would end in the ladder -- a reboot -- while someone
+             * holds the radio's own key. */
+            ESP_LOGW(TAG, "the radio is transmitting already: not keyed");
+        } else {
+            ptt_fsm_event(&S.ptt, PTT_EV_TAP_KEY, t, permit, &o);
+            qmx_ptt_dispatch(&o);
+        }
     }
     if (S.pending_unkey) {
         S.pending_unkey = 0;
-        ptt_fsm_event(&S.ptt, PTT_EV_TAP_UNKEY, t, permit, &o);
-        qmx_ptt_dispatch(&o);
+        if (S.ptt.state == PTT_IDLE && S.tx && C.open) {
+            /* The face shows TX and the operator says stop: a transmission the knob
+             * did not start (or one it lost track of) is ended on request, and only
+             * then. */
+            ESP_LOGW(TAG, "unkey asked for, the radio is transmitting: RX;");
+            cat("RX;TQ;");
+            C.tq_sent++;
+        } else {
+            ptt_fsm_event(&S.ptt, PTT_EV_TAP_UNKEY, t, permit, &o);
+            qmx_ptt_dispatch(&o);
+        }
     }
     if (S.pending_abort) {
         const uint8_t r = S.pending_abort;
@@ -464,9 +504,10 @@ static void seed(void)
     cat("AI0;");                                   /* no unasked IF; of its own */
     if (qmx_cmd_timeout(to, sizeof to, QC_S)) cat("%s", to);
     static const char *const Q[] = {
-        "ID;", "OM;", "VN;", "IF;", "FA;", "MD;", "SS;", "SR;", "TQ;", "QB;", "QC;",
+        "ID;", "OM;", "VN;", "IF;", "FA;", "MD;", "SS;", "SR;", "QB;", "QC;",
     };
     for (size_t i = 0; i < sizeof Q / sizeof Q[0] && C.open; i++) cat("%s", Q[i]);
+    if (C.open) { cat("TQ;"); C.tq_sent++; }   /* counted: tq_recv counts its reply */
 }
 
 static bool session_begin(uint32_t t)
@@ -492,7 +533,11 @@ static bool session_begin(uint32_t t)
     C.open = true;
     qmx_stream_init(&C.rx);
     memset(&C.st, 0, sizeof C.st);
-    C.got_any = C.timeout_ok = C.qb_on = C.qc_ok = false;
+    C.got_any = C.timeout_ok = C.qb_on = C.qc_ok = C.echo_seen = false;
+    C.tq_sent = C.tq_recv = C.tq_mark = 0;
+    C.t_unkey = C.t_txsent = 0;
+    C.key_confirmed = false;
+    C.t_qbqc = now_ms();
     C.t_session = C.t_pong = C.t_if = C.t_sm = C.t_meters = now_ms();
     taskENTER_CRITICAL(&S_LOCK);
     S.link = RADIO_LINK_GREETING;
@@ -567,6 +612,10 @@ static void poll_radio(uint32_t t)
     if (t - C.t_if >= IF_MS) {
         C.t_if = t;
         cat("IF;");
+    }
+    if (!on_air && t - C.t_qbqc >= QBQC_MS) {
+        C.t_qbqc = t;
+        cat("QB;QC;");
     }
     if (!on_air && t - C.t_sm >= SM_MS) {
         C.t_sm = t;
@@ -650,9 +699,12 @@ esp_err_t radio_start(const char *host, uint16_t port, const char *user, const c
     s_req = xQueueCreate(16, sizeof(req_t));
     ESP_RETURN_ON_FALSE(s_req, ESP_ERR_NO_MEM, TAG, "buffers");
 
+    /* The transport registers its handler -- which resets the USB controller --
+     * and handlers run last-registered first, so the client's RX; goes out before
+     * the port is reset, not into it. */
+    qmx_link_start();
     const esp_err_t she = esp_register_shutdown_handler(on_restart);
     if (she != ESP_OK) ESP_LOGE(TAG, "the restart handler not registered: %s", esp_err_to_name(she));
-    qmx_link_start();
     if (xTaskCreatePinnedToCore(qmx_task, "qmx", 6144, NULL, 6, NULL, 0) != pdPASS) {
         ESP_LOGE(TAG, "no internal RAM for the qmx task (%u free, largest %u)",
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),

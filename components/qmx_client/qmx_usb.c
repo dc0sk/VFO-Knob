@@ -9,8 +9,10 @@
  * the ROM's download mode is a button inside the case. The ROM puts the serial
  * port up on every reset and keeps it until the PHY is taken, so the host starts
  * a while after boot (HOST_DELAY_MS), as the USB-networking firmwares do: esptool
- * always has a window. The log is on WiFi, and "reboot" on its port hands the PHY
- * back (netlog_on_reboot). Only a QRP Labs device is taken: anything else on the
+ * always has a window -- after a reset. The log is on WiFi, and its "reboot" is
+ * refused there (netlog allows it over the USB network only, which this firmware
+ * has none of): the ways to a reset are the configuration page's restart, an
+ * update, or a power cycle. Only a QRP Labs device is taken: anything else on the
  * port is left alone.
  */
 #include "qmx_link.h"
@@ -40,8 +42,9 @@ static const char *TAG = "qmx-usb";
 static RingbufHandle_t     s_rx;
 static SemaphoreHandle_t   s_wlock;
 static cdc_acm_dev_hdl_t   s_dev;
-static volatile bool       s_started, s_attached, s_gone, s_open;
+static volatile bool       s_started, s_attached, s_gone, s_open, s_overflow;
 static volatile int        s_itf = -1;
+static volatile uint16_t   s_vid, s_pid;
 
 /* Point the internal USB PHY back at USB-Serial-JTAG. The mux that hands it to
  * the OTG controller is in the RTC domain, which SURVIVES A CPU RESET: after any
@@ -94,7 +97,12 @@ static void event_cb(const cdc_acm_host_dev_event_data_t *e, void *ctx)
 static bool data_cb(const uint8_t *d, size_t n, void *ctx)
 {
     (void)ctx;
-    if (s_rx && xRingbufferSend(s_rx, d, n, 0) != pdTRUE) ESP_LOGW(TAG, "%u bytes from the QMX dropped", (unsigned)n);
+    if (s_rx && xRingbufferSend(s_rx, d, n, 0) != pdTRUE) {
+        /* A chunk gone could join the head of one reply to the tail of another and
+         * make a reply the radio never sent: the port is let go and opened afresh. */
+        ESP_LOGW(TAG, "%u bytes from the QMX dropped: the port will be reopened", (unsigned)n);
+        s_overflow = true;
+    }
     return true;
 }
 
@@ -103,7 +111,7 @@ static bool data_cb(const uint8_t *d, size_t n, void *ctx)
 static int first_cdc_interface(const usb_config_desc_t *cfg)
 {
     const uint8_t *p = (const uint8_t *)cfg, *end = p + cfg->wTotalLength;
-    while (p + 2 <= end && p[0]) {
+    while (p + 9 <= end && p[0]) {
         if (p[1] == USB_B_DESCRIPTOR_TYPE_INTERFACE && p[0] >= 9 && p[5] == 2 && p[6] == 2 && p[3] == 0)
             return p[2];
         p += p[0];
@@ -123,8 +131,10 @@ static bool is_qrp(const usb_device_info_t *info)
 static void new_dev_cb(usb_device_handle_t dev)
 {
     usb_device_info_t info;
+    const usb_device_desc_t *dd;
     const usb_config_desc_t *cd;
     if (usb_host_device_info(dev, &info) != ESP_OK) return;
+    if (usb_host_get_device_descriptor(dev, &dd) != ESP_OK) return;
     if (!is_qrp(&info)) {
         ESP_LOGW(TAG, "a USB device that is not a QRP Labs one: left alone");
         return;
@@ -135,8 +145,11 @@ static void new_dev_cb(usb_device_handle_t dev)
         ESP_LOGW(TAG, "a QRP Labs device with no serial port");
         return;
     }
-    ESP_LOGI(TAG, "a QMX is attached: its serial port is interface %d", s_itf);
+    s_vid = dd->idVendor;
+    s_pid = dd->idProduct;
+    ESP_LOGI(TAG, "a QMX is attached (%04x:%04x): its serial port is interface %d", s_vid, s_pid, s_itf);
     s_gone = false;
+    s_overflow = false;
     s_attached = true;
 }
 
@@ -192,7 +205,7 @@ bool qmx_link_open(void)
         .event_cb = event_cb, .data_cb = data_cb, .user_arg = NULL,
     };
     cdc_acm_dev_hdl_t h;
-    if (cdc_acm_host_open(CDC_HOST_ANY_VID, CDC_HOST_ANY_PID, s_itf, &dc, &h) != ESP_OK) {
+    if (cdc_acm_host_open(s_vid, s_pid, s_itf, &dc, &h) != ESP_OK) {
         ESP_LOGW(TAG, "the QMX's serial port would not open");
         return false;
     }
@@ -210,7 +223,7 @@ bool qmx_link_open(void)
 
 int qmx_link_read(uint8_t *buf, size_t n, uint32_t ms)
 {
-    if (!s_open || !s_rx) return -1;
+    if (!s_open || !s_rx || s_overflow) return -1;
     size_t got = 0;
     void *p = xRingbufferReceiveUpTo(s_rx, &got, pdMS_TO_TICKS(ms), n);
     if (p) {
@@ -240,6 +253,7 @@ void qmx_link_close(void)
 {
     if (!s_open) return;
     s_open = false;
+    s_overflow = false;
     if (s_dev) cdc_acm_host_close(s_dev);
     s_dev = NULL;
 }
