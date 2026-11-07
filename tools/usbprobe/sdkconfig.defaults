@@ -1,0 +1,20 @@
+# The knob's hardware, as the real firmwares have it (see ../../sdkconfig.defaults).
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+# The knob's own partition table, so the probe leaves its NVS (the WiFi it knows)
+# and its layout alone, and any firmware can be flashed back over it.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# Serial console over USB-Serial-JTAG until the host stack takes the PHY.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+# The QMX is a composite device (USB audio plus up to three serial ports): its
+# configuration descriptor is larger than the 256 bytes the host reads by default,
+# and enumeration fails with "Configuration descriptor larger than control
+# transfer max length".
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024

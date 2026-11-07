@@ -1,0 +1,11 @@
+menu "USB probe"
+    config PROBE_WIFI_SSID
+        string "WiFi SSID (only if the knob has none saved)"
+        default ""
+    config PROBE_WIFI_PASS
+        string "WiFi password (only if the knob has none saved)"
+        default ""
+    config PROBE_HOST_DELAY_S
+        int "Seconds before the USB host starts (flash window)"
+        default 20
+endmenu
