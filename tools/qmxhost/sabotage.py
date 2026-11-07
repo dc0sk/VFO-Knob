@@ -1,0 +1,41 @@
+# Standing self-test of the harness: each safety mechanism of the client removed in
+# turn, and the scenario that is meant to catch it must then FAIL. Run from the
+# repository root:  python3 -I tools/qmxhost/sabotage.py
+# The edited file is put back, line for line, whatever happens.
+import subprocess, sys, os
+F='components/qmx_client/qmx_client.c'
+CASES=[
+ ("S1 key without confirmed CAT timeout", "    if (C.timeout_ok) p |= PERMIT_TX_ENABLE;", "    p |= PERMIT_TX_ENABLE;", "nobackstop"),
+ ("S2 stop asking the radio while on air", "    if (t - C.t_if >= IF_MS) {\n        C.t_if = t;\n        cat(\"IF;\");\n    }\n    if (!on_air", "    if (!on_air && t - C.t_if >= IF_MS) {\n        C.t_if = t;\n        cat(\"IF;\");\n    }\n    if (!on_air", "hold"),
+ ("S3 no unkey of a late key", "            cat(\"RX;TQ;\");\n            C.tq_sent++;\n        }\n    } else if (S.ptt.state == PTT_ON", "            C.tq_sent++;\n        }\n    } else if (S.ptt.state == PTT_ON", "late"),
+ ("S4 a refused key waits for the deadline", "        if (S.ptt.state == PTT_REQ_ON && C.tx_asked) {", "        if (0 && S.ptt.state == PTT_REQ_ON && C.tx_asked) {", "refuse"),
+]
+only=sys.argv[1:] 
+bad=0
+for name,a,b,scen in CASES:
+    orig=open(F).read()
+    assert a in orig, name
+    open(F,'w').write(orig.replace(a,b,1))
+    try:
+        # S2 also stops the TQ keepalive
+        if name.startswith("S2"):
+            # three commands feed the radio's timeout while keyed: IF;, TQ; and PC;SW;
+            # -- stopping one of them left the scenario passing
+            o2=open(F).read()
+            o2=o2.replace("if (S.ptt.state != PTT_IDLE && C.open && t - C.t_tq >= TQ_MS) {","if (0 && S.ptt.state != PTT_IDLE && C.open && t - C.t_tq >= TQ_MS) {",1)
+            o2=o2.replace("if (on_air && t - C.t_meters >= METERS_MS) {","if (0 && on_air && t - C.t_meters >= METERS_MS) {",1)
+            open(F,'w').write(o2)
+        subprocess.run(["make","-s","qmxhost"],cwd="tools/qmxhost",check=True,capture_output=True)
+        port=str(29800+CASES.index((name,a,b,scen)))
+        opts={"nobackstop":["--no-backstop"],"hold":[],"late":["--late-tx","2.5"],"refuse":["--refuse-tx"]}[scen]
+        mock=subprocess.Popen(["python3","tools/mock_qmx.py","--port",port]+opts,stdout=open(os.path.expanduser("~/esp/qmxlogs/sab.mock.log"),"w"),stderr=subprocess.STDOUT)
+        import time; time.sleep(0.8)
+        r=subprocess.run(["./qmxhost",scen,port,os.path.expanduser("~/esp/qmxlogs/sab.mock.log")],cwd="tools/qmxhost",capture_output=True,text=True,env={**os.environ,"ASAN_OPTIONS":"detect_leaks=0"},timeout=90)
+        mock.kill(); mock.wait()
+        fails=[l for l in r.stdout.splitlines() if l.startswith("FAIL")]
+        bad += r.returncode == 0
+        print(f"{name}: scenario {scen} -> {'FAILS (good)' if r.returncode!=0 else 'STILL PASSES (vacuous!)'} exit={r.returncode}")
+        for l in fails[:3]: print("     ",l)
+    finally:
+        open(F,'w').write(orig)
+sys.exit(1 if bad else 0)
