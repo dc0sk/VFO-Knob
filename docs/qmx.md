@@ -55,12 +55,18 @@ choosing.
 
 ## The key, and what ends it
 
-The knob does not key until it has set the radio's **CAT timeout** (`QB1`,
-`QC2`: with it on, a radio that is transmitting and hears no command for 2
-seconds returns to receive by itself) **and read both back as set**. While keyed
-it asks the radio something every 150 ms, which is what that timeout waits for,
-so a cable pulled or a hung knob ends the over in two seconds with nothing of
-the knob's left to run.
+**Known limit: the radio's CAT timeout does not work (firmware 1_04_004).** The
+knob sets it (`QB1`, `QC2`) and reads both back as set, as the manual describes
+it: a radio that is transmitting and hears no command for 2 seconds should return
+to receive. Measured on a QMX on 2026-11-08, it never does: a `TX;` followed by
+silence stays on the air for as long as we waited (14 s), with every ordering and
+timeout tried (`docs/qmx-bug-cat-timeout.md`, written for QRP Labs). So if the
+cable is pulled or the knob dies **while keyed, the QMX keeps transmitting until
+the operator stops it at the radio** -- the knob sits next to the radio for this
+reason, and the front panel is the stop that always works. Keying stays on
+because the cable is short and the operator is there; know that it is not
+fail-safe. While keyed the knob still asks the radio something every 150 ms, so
+the day the radio's timeout works, it will act as designed.
 
 On top of that the knob's usual PTT machine runs, as on every firmware: a key
 the radio never takes ends at the 1.5 s deadline and is unkeyed; a key it
@@ -70,8 +76,8 @@ proof that the radio is not keying; only an answer to a `TQ;` asked together wit
 the `RX;` says the radio is back on receive; and a transmit that follows a key
 the knob sent and never saw confirmed -- within 8 s of its `TX;` -- is the knob's
 own, and is unkeyed. Every way out of an over says `RX;`. A lost link climbs the
-teardown ladder, whose last rung is a reboot; the radio's own CAT timeout then
-ends the over.
+teardown ladder, whose last rung is a reboot; that cannot unkey a radio it can
+no longer reach (see the known limit above).
 
 The radio's CAT timeout is read again every 2 s while idle: if someone turns it
 off, keying is no longer allowed. If the port ever echoes what it is sent (the
@@ -94,7 +100,7 @@ sent onto a radio that is transmitting already.
 - **On a PC** (`tools/qmxhost`): the knob's own client against a mock QMX
   (`tools/mock_qmx.py`) -- basic (also with every reply a byte at a time), a
   refused key, a key the radio ignores, a key it takes late, a radio whose CAT
-  timeout cannot be set, a cable pulled and put back while keyed, a five-second
+  timeout cannot be set (the mock honours the timeout, a real QMX does not), a cable pulled and put back while keyed, a five-second
   over, a front-panel retune and a radio that falls silent -- and a standing
   self-test (`tools/qmxhost/sabotage.py`) that removes four safety mechanisms in
   turn and checks the scenario meant to catch each then fails.

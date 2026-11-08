@@ -267,7 +267,7 @@ static void check_timeout(void)
     if (r->have_qc) C.qc_ok = r->qc_s == QC_S;
     if (!r->have_qb && !r->have_qc) return;
     const bool ok = C.qb_on && C.qc_ok && !C.echo_seen;
-    if (ok && !C.timeout_ok) ESP_LOGI(TAG, "the radio's CAT timeout is on, %d s: keying allowed", QC_S);
+    if (ok && !C.timeout_ok) ESP_LOGI(TAG, "the radio reports its CAT timeout on, %d s (firmware 1_04_004 does not act on it: a cable lost while keyed leaves it transmitting): keying allowed", QC_S);
     if (!ok && C.timeout_ok) ESP_LOGW(TAG, "the radio's CAT timeout is no longer confirmed: keying not allowed");
     C.timeout_ok = ok;
 }

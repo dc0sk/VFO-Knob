@@ -109,7 +109,7 @@ static void scenario_basic(void)
     check(s.rit_hz == 0, "no RIT: %d", (int)s.rit_hz);
     check(s.smeter_dbm > -127.0f && s.smeter_dbm < -50.0f, "the S-meter is polled and read: %.0f dBm", s.smeter_dbm);
     check(mock_has("CAT timeout enabled: 1") && mock_has("CAT timeout: 2 s"), "the radio's CAT timeout was set: on, 2 s");
-    check(fh_logged("CAT timeout is on, 2 s: keying allowed"), "...read back, and keying allowed");
+    check(fh_logged("CAT timeout on, 2 s"), "...read back, and keying allowed");
     check(fh_logged("ready:"), "ready logged");
     check(fh_logged("QMX firmware 1_04_004QMX"), "the firmware is asked for and logged");
     check((st()->permit & PERMIT_ALL) == PERMIT_ALL, "every permit is set: 0x%x", (unsigned)s.permit);
