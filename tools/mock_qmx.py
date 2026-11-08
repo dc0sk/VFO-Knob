@@ -19,6 +19,8 @@ Faults, for the paths a real radio does not take every day:
     --late-tx S         `TX;` takes effect S seconds later, and an `RX;` sent in the
                         meantime does nothing: the worst a slow radio could do
     --no-backstop       QB and QC cannot be set (`?;`) and read back QB0, QC0
+    --dead-backstop     QB and QC are accepted and read back, but the timeout never
+                        acts: what a real QMX (firmware 1_04_004) does
     --change-after S    S seconds in, the radio is retuned from its front panel:
                         7.100 MHz, LSB
     --mute              from the first IF; on, the radio answers nothing more
@@ -197,7 +199,7 @@ def watcher():
                 changed = True
                 r["f"], r["mode"] = 7100000, "1"
                 log("front panel retunes: 7.100 MHz, LSB")
-            if r["tx"] and r["qb"] and now - r["last_cmd"] > r["qc"]:
+            if r["tx"] and r["qb"] and not ARGS.dead_backstop and now - r["last_cmd"] > r["qc"]:
                 set_tx(0, "CAT TIMEOUT")
 
 
@@ -231,6 +233,7 @@ def main():
     ap.add_argument("--ignore-tx", action="store_true")
     ap.add_argument("--late-tx", type=float, default=0)
     ap.add_argument("--no-backstop", action="store_true")
+    ap.add_argument("--dead-backstop", action="store_true")
     ap.add_argument("--change-after", type=float, default=0)
     ap.add_argument("--mute", action="store_true")
     ap.add_argument("--unplug-after-key", type=float, default=0)

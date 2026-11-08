@@ -20,6 +20,8 @@
  *                                     while keyed: the radio's own timeout ends
  *                                     the over, the knob lets go
  *   qmxhost replug     <port> <log>   (--unplug-after-key 1.0 --replug-after 0.6)
+ *   qmxhost unplugdead <port> <log>   (--unplug-after-key 1.0 --dead-backstop) a real QMX: its timeout never acts
+ *   qmxhost replugdead <port> <log>   (--unplug-after-key 1.0 --replug-after 4 --dead-backstop)
  *                                     the cable back before the ladder's reboot:
  *                                     the reboot, then the radio's own timeout
  *   qmxhost hold       <port> <log>   a long over: kept, and never timed out
@@ -187,7 +189,6 @@ static void scenario_ignored(void)
  * left transmitting. */
 static void scenario_late(void)
 {
-    qh_restart_ok(true);                       /* the ladder's last rung may come */
     ready_up();
     radio_ptt_key();
     check(wait_mock("take effect late", 2000), "the radio was asked, and will do it late");
@@ -211,9 +212,12 @@ static void scenario_nobackstop(void)
     check(!(s.permit & PERMIT_TX_ENABLE), "the permit says so: 0x%x", (unsigned)s.permit);
 }
 
+/* The cable pulled while keyed. The radio's own timeout is modelled as working
+ * here (a real QMX's does not: unplugdead). Either way the knob does not reboot:
+ * a reboot cannot unkey a radio it cannot reach, and it would wipe the face
+ * that has to say the radio may still be transmitting (esp_restart exits 3). */
 static void scenario_unplug(void)
 {
-    qh_restart_ok(true);
     ready_up();
     radio_ptt_key();
     check(wait_ptt(PTT_ON, 3000), "keyed: state %d", s.ptt_state);
@@ -221,23 +225,61 @@ static void scenario_unplug(void)
     check(wait_log("the radio was unplugged", 3000), "the knob sees the radio gone");
     check(wait_mock("CAT TIMEOUT", 6000), "the mock's model of the radio's own timeout ends the over, with nothing of ours running");
     check(fh_logged("session ended: the radio was unplugged"), "the session was ended, not left half open");
-    check(wait_log("PTT ladder rung 4", 4000) && fh_restarts() >= 1, "the ladder's last rung came (a reboot), as with any lost link");
+    check(wait_log("PTT ladder rung 4: the link is gone", 4000), "the ladder's last rung is told it has nothing to reboot for");
+    check(fh_restarts() == 0, "...and the knob did not reboot");
+    check(st()->ptt_state == PTT_IDLE, "the key machine is let go of: state %d", s.ptt_state);
+    check(!strcmp(st()->link_why, "KEYED LOST"), "the face says a key was lost: '%s'", s.link_why);
 }
 
-/* The cable put back while the radio is still keyed, before the ladder's
- * reboot: the knob that comes back asks the radio things, which is exactly what
- * its CAT timeout waits for -- but the ladder reboots the knob a second after the
- * link went, and the stub's reboot stops the client, as a real one does. Then the
- * radio is on its own, and its timeout must end the over. */
+/* What a real QMX does: QB and QC are accepted and read back, and the timeout
+ * never acts. The radio stays on the air; the knob must say so, not reboot, and
+ * not pretend it is idle. */
+static void scenario_unplugdead(void)
+{
+    ready_up();
+    radio_ptt_key();
+    check(wait_ptt(PTT_ON, 3000), "keyed: state %d", s.ptt_state);
+    check(wait_mock("the cable is pulled", 3000), "the cable is pulled, a second in");
+    check(wait_log("PTT ladder rung 4: the link is gone", 5000), "the ladder gives up, and says the radio may be transmitting");
+    check(fh_logged("THE RADIO MAY STILL BE TRANSMITTING"), "...in those words");
+    ms(4000);
+    check(fh_restarts() == 0, "the knob did not reboot");
+    check(!mock_has("CAT TIMEOUT") && !mock_has("back on receive"), "the radio is still on the air: its timeout never acts");
+    check(!strcmp(st()->link_why, "KEYED LOST"), "the face still says a key was lost, seconds on: '%s'", s.link_why);
+    check(st()->link == RADIO_LINK_DOWN, "no link: %d", (int)s.link);
+    check(radio_on_air(), "the radio may be on the air, and the knob says so (no haptic click next to the microphone)");
+}
+
+/* The cable back at once (0.6 s), the radio's timeout working: the knob that
+ * comes back must end the over itself -- RX; -- not leave it to the radio. */
 static void scenario_replug(void)
 {
-    qh_restart_ok(true);
     ready_up();
     radio_ptt_key();
     check(wait_ptt(PTT_ON, 3000), "keyed: state %d", s.ptt_state);
     check(wait_mock("the cable is pulled", 3000), "the cable is pulled, and put back 0.6 s later");
-    check(wait_log("PTT ladder rung 4", 4000) && fh_restarts() >= 1, "the ladder reboots the knob");
-    check(wait_mock("CAT TIMEOUT", 6000), "the radio's own timeout ends the over: the knob is no longer asking it anything");
+    check(wait_log("the key lost with the link is over", 8000), "the new session found the radio on receive");
+    check(fh_restarts() == 0, "the knob did not reboot");
+    check(strcmp(st()->link_why, "KEYED LOST") != 0, "the face has nothing to warn of: '%s'", s.link_why);
+}
+
+/* A radio that never times out, the cable back after the ladder has given up:
+ * the first TQ; of the new session finds it still transmitting, and the knob --
+ * whose key it was -- sends RX; until a TQ; says receive. */
+static void scenario_replugdead(void)
+{
+    ready_up();
+    radio_ptt_key();
+    check(wait_ptt(PTT_ON, 3000), "keyed: state %d", s.ptt_state);
+    check(wait_mock("the cable is pulled", 3000), "the cable is pulled");
+    check(wait_log("PTT ladder rung 4: the link is gone", 5000), "the ladder gave up first");
+    check(wait_log("the radio is still transmitting the key the link was lost in", 12000), "the cable is back: the knob finds the radio still on the air");
+    check(wait_mock("back on receive", 4000), "...and puts it back on receive itself");
+    check(!mock_has("CAT TIMEOUT"), "...not the radio's timeout, which does not act");
+    check(wait_log("the key lost with the link is over", 4000), "...and says it is over, after a TQ; said receive");
+    check(fh_restarts() == 0, "the knob did not reboot");
+    check(!st()->tx, "no transmit shown: tx=%d", (int)s.tx);
+    check(!radio_on_air(), "...and the knob no longer says the radio may be on the air");
 }
 
 /* An over of five seconds: the radio's timeout is 2 s, so a client that did not
@@ -331,6 +373,8 @@ int main(int argc, char **argv)
     else if (!strcmp(sc, "nobackstop")) scenario_nobackstop();
     else if (!strcmp(sc, "unplug"))     scenario_unplug();
     else if (!strcmp(sc, "replug"))     scenario_replug();
+    else if (!strcmp(sc, "unplugdead")) scenario_unplugdead();
+    else if (!strcmp(sc, "replugdead")) scenario_replugdead();
     else if (!strcmp(sc, "hold"))       scenario_hold();
     else if (!strcmp(sc, "strayq"))     scenario_strayq();
     else if (!strcmp(sc, "foreign"))    scenario_foreign();

@@ -76,8 +76,13 @@ proof that the radio is not keying; only an answer to a `TQ;` asked together wit
 the `RX;` says the radio is back on receive; and a transmit that follows a key
 the knob sent and never saw confirmed -- within 8 s of its `TX;` -- is the knob's
 own, and is unkeyed. Every way out of an over says `RX;`. A lost link climbs the
-teardown ladder, whose last rung is a reboot; that cannot unkey a radio it can
-no longer reach (see the known limit above).
+teardown ladder, whose last rung on the other firmwares is a reboot. Here it is
+not: a reboot cannot unkey a radio the knob can no longer reach, and it would
+clear the face that has to say so. Instead the face shows **KEYED LOST** for as
+long as there is no link, and the knob logs that the radio may still be
+transmitting. When the link is back, the first thing the knob asks is `TQ;`: if
+the radio is still on the air the key was the knob's own, and it sends `RX;`
+(again every second) until a `TQ;` says receive.
 
 The radio's CAT timeout is read again every 2 s while idle: if someone turns it
 off, keying is no longer allowed. If the port ever echoes what it is sent (the

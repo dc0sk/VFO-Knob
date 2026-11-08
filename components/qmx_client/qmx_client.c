@@ -51,6 +51,8 @@ static const char *TAG = "qmx";
 #define SILENT_MS      4000          /* nothing parsed for so long: the radio is not there */
 #define PONG_FRESH_MS  3000
 #define UNKEY_SETTLE_MS 150          /* the radio's answers in flight when RX; went out */
+#define LOST_EXPIRE_MS 300000       /* a key lost this long ago is no longer ours to end */
+#define LOST_RX_MS     1000         /* RX; again, to a radio still on the air after the link was lost */
 #define LATE_KEY_MS    8000          /* after our own TX;, an unconfirmed key of the radio's is still ours */
 #define QBQC_MS        2000          /* the radio's CAT timeout, read again: someone may have turned it off */
 #define QC_S           2             /* the radio's CAT timeout, seconds: > TQ_MS several times over */
@@ -104,6 +106,11 @@ static struct {
     bool         tx_asked;           /* a TX; sent and not yet answered either way */
     uint32_t     t_keyed;
     uint8_t      sm_logged;
+    /* A key the link was lost in: the radio may still be on the air (its own CAT
+     * timeout does not act, firmware 1_04_004), so this outlives the session.
+     * Cleared only when a TQ; says the radio is on receive. */
+    bool         keyed_lost;
+    uint32_t     lost_mark, t_lost_rx, t_lost;
 } C;
 
 typedef enum { Q_MODE, Q_RIT } req_kind_t;
@@ -196,10 +203,59 @@ static void apply_status(void)
     taskEXIT_CRITICAL(&S_LOCK);
 }
 
+/* The ladder's last rung, which on every other firmware is a reboot. Here the
+ * link is already gone and the radio's own timeout does not act, so a reboot
+ * would unkey nothing and would clear the face that must say the radio may
+ * still be transmitting. The state machine is let go of; keyed_lost carries on
+ * until the radio is on receive (lost_key_step). */
+static void ladder_gave_up(void)
+{
+    ESP_LOGE(TAG, "PTT ladder rung 4: the link is gone and a reboot cannot unkey the radio: not rebooting. "
+                  "THE RADIO MAY STILL BE TRANSMITTING: stop it at the radio");
+    C.keyed_lost = true;
+    C.t_lost = now_ms();
+    C.lost_mark = C.tq_sent;
+    C.t_lost_rx = 0;
+    taskENTER_CRITICAL(&S_LOCK);
+    const uint32_t refusals = S.ptt.refusals;
+    ptt_fsm_init(&S.ptt);
+    S.ptt.refusals = refusals;
+    taskEXIT_CRITICAL(&S_LOCK);
+}
+
+/* After a key was lost with the link: the first thing a new session learns is
+ * whether the radio is still transmitting. If it is, the key was ours, and ours
+ * to end -- RX; again every LOST_RX_MS until a TQ; asked after it says receive. */
+static void lost_key_step(bool tx, uint32_t t, bool tq_reply)
+{
+    if (!C.keyed_lost) return;
+    /* A key of the operator's own, made since, is the knob's business again. */
+    if (S.ptt.state != PTT_IDLE) return;
+    if (!tx) {
+        /* The ordinal check says the answer is to a TQ; asked after the last RX;;
+         * a reply that never came or never parsed must not hold the flag forever,
+         * so a TQ; reply a second after the last RX; counts as well. */
+        const bool late = C.t_lost_rx && t - C.t_lost_rx >= LOST_RX_MS;
+        if (tq_reply && (late || (C.tq_recv >= C.lost_mark && (!C.t_lost_rx || t - C.t_lost_rx >= UNKEY_SETTLE_MS)))) {
+            C.keyed_lost = false;
+            ESP_LOGI(TAG, "the radio is on receive: the key lost with the link is over");
+        }
+        return;
+    }
+    if (!C.t_lost_rx || t - C.t_lost_rx >= LOST_RX_MS) {
+        ESP_LOGW(TAG, "the radio is still transmitting the key the link was lost in: RX;");
+        cat("RX;TQ;");
+        C.tq_sent++;
+        C.lost_mark = C.tq_sent;
+        C.t_lost_rx = t;
+    }
+}
+
 /* A status that moved the transmit state is the radio's word on the key. */
 static void tx_report(bool tx, uint32_t t, bool tq_reply)
 {
     ptt_out_t o;
+    lost_key_step(tx, t, tq_reply);
     if (tx == S.tx) {
         /* A key the radio never took -- the deadline called it refused -- has no
          * change to report when it is unkeyed: the radio was on receive all
@@ -355,6 +411,7 @@ static void log_refusal(uint32_t missing)
 static void qmx_ptt_dispatch(const ptt_out_t *o)
 {
     if (o->send_key) {
+        C.keyed_lost = false;                 /* a key of the operator's own, now */
         taskENTER_CRITICAL(&S_LOCK);
         S.tx_why[0] = 0;
         taskEXIT_CRITICAL(&S_LOCK);
@@ -381,10 +438,7 @@ static void qmx_ptt_dispatch(const ptt_out_t *o)
         ESP_LOGE(TAG, "PTT ladder rung 3: letting go of the port");
         session_end("PTT ladder", false);
     }
-    if (o->restart) {
-        ESP_LOGE(TAG, "PTT ladder rung 4: rebooting to guarantee an unkey");
-        esp_restart();
-    }
+    if (o->restart) ladder_gave_up();
     if (o->entered_tx) {
         C.t_keyed = now_ms();
         ESP_LOGW(TAG, "*** TX ***");
@@ -410,6 +464,10 @@ static uint32_t ptt_permit_now(uint32_t t)
 static void ptt_step(uint32_t t)
 {
     ptt_out_t o;
+    if (C.keyed_lost && t - C.t_lost > LOST_EXPIRE_MS) {
+        C.keyed_lost = false;
+        ESP_LOGW(TAG, "a key lost with the link %d min ago: not the knob's to end any more", LOST_EXPIRE_MS / 60000);
+    }
     const uint32_t permit = ptt_permit_now(t);
     if (S.pending_toggle) {
         S.pending_toggle = 0;
@@ -456,7 +514,7 @@ static void ptt_step(uint32_t t)
     /* While a key is out, ask whether the radio has it: its own report may come
      * late and the deadline is short -- and this is the command its CAT
      * timeout counts. */
-    if (S.ptt.state != PTT_IDLE && C.open && t - C.t_tq >= TQ_MS) {
+    if ((S.ptt.state != PTT_IDLE || C.keyed_lost) && C.open && t - C.t_tq >= TQ_MS) {
         C.t_tq = t;
         cat("TQ;");
         C.tq_sent++;
@@ -480,9 +538,11 @@ static void session_end(const char *why, bool polite)
     memset(&C.st, 0, sizeof C.st);
     const uint32_t t = now_ms();
     if (S.ptt.state != PTT_IDLE) {
+        C.keyed_lost = true;               /* the face says so from now on, whatever the ladder does */
+        C.t_lost = t;
         ptt_out_t o;
         ptt_fsm_abort(&S.ptt, PTT_AB_LINK_DOWN, t, &o);
-        if (o.restart) esp_restart();
+        if (o.restart) ladder_gave_up();
     }
     taskENTER_CRITICAL(&S_LOCK);
     if (S.link != RADIO_LINK_DOWN) S.closes++;
@@ -536,6 +596,7 @@ static bool session_begin(uint32_t t)
     C.got_any = C.timeout_ok = C.qb_on = C.qc_ok = C.echo_seen = false;
     C.tq_sent = C.tq_recv = C.tq_mark = 0;
     C.t_unkey = C.t_txsent = 0;
+    C.lost_mark = C.t_lost_rx = 0;      /* keyed_lost itself is not forgotten */
     C.key_confirmed = false;
     C.t_qbqc = now_ms();
     C.t_session = C.t_pong = C.t_if = C.t_sm = C.t_meters = now_ms();
@@ -545,6 +606,7 @@ static bool session_begin(uint32_t t)
     taskEXIT_CRITICAL(&S_LOCK);
     ESP_LOGI(TAG, "the QMX's port is open");
     seed();
+    C.lost_mark = C.tq_sent;            /* only the reply to this session's own TQ; counts */
     return C.open;
 }
 
@@ -803,7 +865,7 @@ bool radio_is_ready(void)
     return S.link == RADIO_LINK_READY || S.link == RADIO_LINK_DEGRADED;
 }
 
-bool radio_on_air(void) { return S.tx || S.ptt.state != PTT_IDLE; }
+bool radio_on_air(void) { return S.tx || S.ptt.state != PTT_IDLE || C.keyed_lost; }
 
 void radio_get_status(radio_status_t *o)
 {
@@ -838,6 +900,7 @@ void radio_get_status(radio_status_t *o)
     o->pong_age_ms = C.open ? (int32_t)(t - C.t_pong) : -1;
     strlcpy(o->tx_why, S.tx_why, sizeof o->tx_why);
     strlcpy(o->link_why, S.link_why, sizeof o->link_why);
+    if (C.keyed_lost && S.link != RADIO_LINK_READY) strlcpy(o->link_why, "KEYED LOST", sizeof o->link_why);
     strlcpy(o->model, S.model, sizeof o->model);
     strlcpy(o->note, S.note, sizeof o->note);
     o->note_seq   = S.note_seq;
