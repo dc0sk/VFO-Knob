@@ -170,13 +170,19 @@ static void start_task(void *arg)
         ESP_LOGW(TAG, "the USB host starts in %d s: the serial flash window is open", (int)((HOST_DELAY_MS - t0) / 1000));
         vTaskDelay(pdMS_TO_TICKS(HOST_DELAY_MS - t0));
     }
-    const usb_host_config_t hc = { .skip_phy_setup = false, .intr_flags = ESP_INTR_FLAG_LEVEL1 };
-    if (usb_host_install(&hc) != ESP_OK) { ESP_LOGE(TAG, "USB host: not installed"); vTaskDelete(NULL); }
+    /* Any of the levels C can handle, not the default's level 1 alone: with the
+     * display, the touch, the jack and WiFi up, no level-1 interrupt input is left
+     * ("No free interrupt inputs for USB interrupt"), and the probe -- which had
+     * little else running -- found one. */
+    const usb_host_config_t hc = { .skip_phy_setup = false, .intr_flags = ESP_INTR_FLAG_LOWMED };
+    const esp_err_t he = usb_host_install(&hc);
+    if (he != ESP_OK) { ESP_LOGE(TAG, "USB host: not installed (%s)", esp_err_to_name(he)); vTaskDelete(NULL); }
     xTaskCreate(lib_task, "usb_lib", 4096, NULL, 10, NULL);
     const cdc_acm_host_driver_config_t cc = {
         .driver_task_stack_size = 4096, .driver_task_priority = 11, .xCoreID = 0, .new_dev_cb = new_dev_cb,
     };
-    if (cdc_acm_host_install(&cc) != ESP_OK) { ESP_LOGE(TAG, "CDC-ACM: not installed"); vTaskDelete(NULL); }
+    const esp_err_t ce = cdc_acm_host_install(&cc);
+    if (ce != ESP_OK) { ESP_LOGE(TAG, "CDC-ACM: not installed (%s)", esp_err_to_name(ce)); vTaskDelete(NULL); }
     ESP_LOGW(TAG, "USB host running: the cable's serial port is gone, the log is on WiFi");
     s_started = true;
     vTaskDelete(NULL);
