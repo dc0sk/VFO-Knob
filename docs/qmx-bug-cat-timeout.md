@@ -74,6 +74,16 @@ the radio would have returned to receive about 2 s later.
    entries)?
 2. If it is a firmware bug: is a fix planned, and in which version?
 
+## Related: the QMX stalls or reboots when the USB link drops while keyed
+
+Reported by the operator after the test above: when the USB connection is lost
+while the radio is keyed over CAT, the QMX appears to stall or reboot, and does
+not enumerate again on replug until it is power-cycled. A controller that notices
+the link loss and reconnects within about 10 s could not reach the radio again.
+This fits the second observation below. Not isolated further; it may be the same
+fault as the missing CAT timeout (a stuck CAT/USB state after the host vanishes
+during a CAT-initiated transmission).
+
 ## Second observation (less certain)
 
 After the USB cable is unplugged and replugged while the radio stays powered,
