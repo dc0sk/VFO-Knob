@@ -1,0 +1,4 @@
+## The IC-7200's CI-V port, a CP210x USB-to-UART bridge, over the ESP32-S3's USB
+## host. Only the ic7200 firmware builds this component.
+dependencies:
+  espressif/usb_host_cp210x_vcp: "^2.0.0"

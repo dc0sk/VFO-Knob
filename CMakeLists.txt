@@ -118,7 +118,7 @@ elseif(VFO_RADIO STREQUAL "tctag")
 else()
     set(_vfo_client icom_client)
 endif()
-foreach(_c tci_client icom_client svx_client flex_client k4_client qmx_client uber_client kiwi_client owrx_client wsdr_client
+foreach(_c tci_client icom_client svx_client flex_client k4_client qmx_client ic7200_client uber_client kiwi_client owrx_client wsdr_client
            setup_client phone_client epi_client adsb_client ais_client clock_client weather_client wifitest_client
            tailchaser_client tctag_client)
     if(NOT _c STREQUAL _vfo_client)
