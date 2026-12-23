@@ -278,7 +278,8 @@ static void try_port(int itf)
     if (e != ESP_OK) { ESP_LOGW(TAG, "  open failed: %s", esp_err_to_name(e)); return; }
     cdc_acm_line_coding_t lc = { .dwDTERate = 115200, .bCharFormat = 0, .bParityType = 0, .bDataBits = 8 };
     cdc_acm_host_line_coding_set(h, &lc);
-    cdc_acm_host_set_control_line_state(h, true, true);
+    /* DTR and RTS low: on a radio they may key the transmitter. */
+    cdc_acm_host_set_control_line_state(h, false, false);
     /* Reads only: identity, frequency, mode, the TS-480 status string. */
     static const char *const q[] = { "ID;", "FA;", "MD;", "IF;" };
     for (size_t i = 0; i < sizeof q / sizeof *q; i++) {
