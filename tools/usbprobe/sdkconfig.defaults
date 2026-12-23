@@ -18,3 +18,6 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 # and enumeration fails with "Configuration descriptor larger than control
 # transfer max length".
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
+# A radio may put its serial chip and sound card behind a hub of its own: without
+# this the host sees nothing past the hub.
+CONFIG_USB_HOST_HUBS_SUPPORTED=y
